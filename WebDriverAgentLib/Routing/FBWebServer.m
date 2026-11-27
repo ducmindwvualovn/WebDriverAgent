@@ -8,6 +8,7 @@
 
 #import "FBWebServer.h"
 
+#import "FBFastTouchSocketServer.h"
 #import "FBHTTPServer.h"
 #import "FBMjpegServer.h"
 #import "FBTCPSocket.h"
@@ -34,6 +35,8 @@ static NSString *const FBServerURLEndMarker = @"<-ServerURLHere";
 @property (nonatomic, strong) FBHTTPServer *server;
 @property (nonatomic, nullable) FBTCPSocket *screenshotsBroadcaster;
 @property (nonatomic, nullable, strong) FBMjpegServer *mjpegServer;
+@property (nonatomic, nullable) FBTCPSocket *fastTouchSocket;
+@property (nonatomic, nullable, strong) FBFastTouchSocketServer *fastTouchServer;
 @property (atomic, assign) BOOL keepAlive;
 @end
 
@@ -42,6 +45,7 @@ static NSString *const FBServerURLEndMarker = @"<-ServerURLHere";
 - (void)dealloc
 {
   [self stopScreenshotsBroadcaster];
+  [self stopFastTouchServer];
 }
 
 + (NSArray<Class<FBCommandHandler>> *)collectCommandHandlerClasses
@@ -67,6 +71,7 @@ static NSString *const FBServerURLEndMarker = @"<-ServerURLHere";
     return;
   }
   [self initScreenshotsBroadcaster];
+  [self initFastTouchServer];
 
   self.keepAlive = YES;
   NSRunLoop *runLoop = [NSRunLoop mainRunLoop];
@@ -164,6 +169,46 @@ static NSString *const FBServerURLEndMarker = @"<-ServerURLHere";
   self.mjpegServer = nil;
 }
 
+- (void)initFastTouchServer
+{
+  uint16_t port = FBFastTouchDefaultPort;
+  NSString *portEnv = NSProcessInfo.processInfo.environment[@"FAST_TOUCH_SERVER_PORT"];
+  if (portEnv != nil && portEnv.length > 0) {
+    NSInteger parsedPort = [portEnv integerValue];
+    if (parsedPort > 0 && parsedPort <= UINT16_MAX) {
+      port = (uint16_t)parsedPort;
+    }
+  }
+  self.fastTouchServer = [[FBFastTouchSocketServer alloc] init];
+  self.fastTouchSocket = [[FBTCPSocket alloc] initWithPort:port];
+  self.fastTouchSocket.interface = FBConfiguration.sharedInstance.bindingIPAddress;
+  self.fastTouchServer.socket = self.fastTouchSocket;
+  self.fastTouchSocket.delegate = self.fastTouchServer;
+  NSError *error;
+  if (![self.fastTouchSocket startWithError:&error]) {
+    [FBLogger logFmt:@"Cannot init fast touch socket server on port %u. Original error: %@", (unsigned int)port, error.description];
+    [self.fastTouchServer stopServer];
+    self.fastTouchServer = nil;
+    self.fastTouchSocket = nil;
+    return;
+  }
+  [FBLogger logFmt:@"FastTouch binary socket server listening on port %u", (unsigned int)self.fastTouchSocket.port];
+}
+
+- (void)stopFastTouchServer
+{
+  if (nil == self.fastTouchSocket) {
+    self.fastTouchServer = nil;
+    return;
+  }
+
+  [self.fastTouchServer stopServer];
+  self.fastTouchSocket.delegate = nil;
+  [self.fastTouchSocket stop];
+  self.fastTouchSocket = nil;
+  self.fastTouchServer = nil;
+}
+
 - (void)readMjpegSettingsFromEnv
 {
   NSDictionary *env = NSProcessInfo.processInfo.environment;
@@ -199,6 +244,7 @@ static NSString *const FBServerURLEndMarker = @"<-ServerURLHere";
   [NSNotificationCenter.defaultCenter removeObserver:self name:FBSessionWasKilledNotification object:nil];
   [FBSession.activeSession kill];
   [self stopScreenshotsBroadcaster];
+  [self stopFastTouchServer];
   if (self.server.isRunning) {
     [self.server stop:NO];
   }
